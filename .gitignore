@@ -36,5 +36,5 @@ pids
 *.seed
 *.pid.lock
 
-# uploads
-public/
+# uploads (also covers the old public/uploads)
+uploads/

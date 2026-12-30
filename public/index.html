@@ -199,7 +199,9 @@
             })
             .then(response => {
                 if (!response.ok) {
-                    throw new Error('upload failed');
+                    return response.text().then(message => {
+                        throw new Error(message || 'upload failed');
+                    });
                 }
                 return response.json();
             })

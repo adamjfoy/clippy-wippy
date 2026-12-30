@@ -5,10 +5,60 @@ const path = require('path');
 const multer = require('multer');
 const fs = require('fs');
 
-// Create uploads directory if it doesn't exist
-const uploadsDir = path.join(__dirname, 'public', 'uploads');
-if (!fs.existsSync(uploadsDir)) {
-    fs.mkdirSync(uploadsDir, { recursive: true });
+// Largest file that can be uploaded, in MB
+const MAX_UPLOAD_MB = 100;
+
+// Uploads are kept outside 'public' so they are never served as web pages
+const uploadsDir = path.join(__dirname, 'uploads');
+fs.mkdirSync(uploadsDir, { recursive: true });
+
+// Older versions stored uploads in public/uploads, so move any files left there
+function migrateOldUploads() {
+    const oldDir = path.join(__dirname, 'public', 'uploads');
+    if (!fs.existsSync(oldDir)) {
+        return;
+    }
+
+    for (const entry of fs.readdirSync(oldDir, { withFileTypes: true })) {
+        const from = path.join(oldDir, entry.name);
+        const to = path.join(uploadsDir, entry.name);
+        try {
+            if (!entry.isFile() || fs.existsSync(to)) {
+                throw new Error('not a regular file, or the name is already in uploads');
+            }
+            // Copy then delete, as a rename fails if the folders are on different disks
+            fs.copyFileSync(from, to, fs.constants.COPYFILE_EXCL);
+            const { atime, mtime } = fs.statSync(from);
+            fs.utimesSync(to, atime, mtime);
+            fs.unlinkSync(from);
+            console.log(`Moved ${entry.name} from public/uploads to uploads`);
+        } catch (error) {
+            console.error(`Could not move ${from}, please move or delete it by hand:`, error.message);
+        }
+    }
+
+    // Remove the old folder once it is empty
+    if (fs.readdirSync(oldDir).length === 0) {
+        try {
+            fs.rmdirSync(oldDir);
+        } catch (error) {
+            console.error(`Could not remove ${oldDir}:`, error.message);
+        }
+    }
+}
+migrateOldUploads();
+
+// Turn a name sent by a client into a path, or null if it isn't a file directly inside uploads
+function getUploadPath(name) {
+    if (typeof name !== 'string' || name !== path.basename(name)) {
+        return null;
+    }
+
+    const filePath = path.resolve(uploadsDir, name);
+    if (path.dirname(filePath) !== uploadsDir || !fs.existsSync(filePath)) {
+        return null;
+    }
+    return filePath;
 }
 
 // Configure multer storage
@@ -20,7 +70,10 @@ const storage = multer.diskStorage({
         cb(null, Date.now() + '-' + file.originalname);
     }
 });
-const upload = multer({ storage: storage });
+const upload = multer({
+    storage: storage,
+    limits: { fileSize: MAX_UPLOAD_MB * 1024 * 1024 }
+});
 
 // Create Express app
 const app = express();
@@ -82,26 +135,30 @@ app.post('/upload', upload.single('file'), (req, res) => {
     io.emit('fileList', uploadedFiles);
 
     res.status(200).send(fileInfo);
+}, (error, req, res, next) => {
+    if (error.code === 'LIMIT_FILE_SIZE') {
+        return res.status(413).send(`file is too large (the limit is ${MAX_UPLOAD_MB} MB)`);
+    }
+
+    console.error('Error uploading file:', error);
+    res.status(error instanceof multer.MulterError ? 400 : 500).send('upload failed');
 });
 
 // File download route
 app.get('/download/:filename', (req, res) => {
     const filename = req.params.filename;
-    const filePath = path.join(uploadsDir, filename);
 
-    if (!fs.existsSync(filePath)) {
+    if (!getUploadPath(filename)) {
         return res.status(404).send('File not found');
     }
 
     // Get the original file name from the stored filename
     const originalName = filename.substring(filename.indexOf('-') + 1);
 
-    // Set headers for file download
-    res.setHeader('Content-Disposition', `attachment; filename="${originalName}"`);
+    // Always send as a download, never as something the browser will display or run
     res.setHeader('Content-Type', 'application/octet-stream');
-
-    // Send the file
-    res.sendFile(filePath);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.download(filename, originalName, { root: uploadsDir });
 });
 
 // Socket.IO connection handling
@@ -135,12 +192,19 @@ io.on('connection', (socket) => {
 
     // When a client requests to delete a file
     socket.on('deleteFile', (fileName) => {
-        const filePath = path.join(uploadsDir, fileName);
-        if (fs.existsSync(filePath)) {
-            fs.unlinkSync(filePath);
-            uploadedFiles = uploadedFiles.filter(file => file.name !== fileName);
-            io.emit('fileList', uploadedFiles);
+        const filePath = getUploadPath(fileName);
+        if (!filePath) {
+            return;
         }
+
+        try {
+            fs.unlinkSync(filePath);
+        } catch (error) {
+            console.error('Error deleting file:', error);
+            return;
+        }
+        uploadedFiles = uploadedFiles.filter(file => file.name !== fileName);
+        io.emit('fileList', uploadedFiles);
     });
 });
 
