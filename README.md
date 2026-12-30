@@ -38,6 +38,14 @@ To find your local IP address:
 - On Windows: Open Command Prompt and type `ipconfig`
 - On macOS/Linux: Open Terminal and type `ifconfig` or `ip addr`
 
+## updating from an older version
+Older versions kept uploads in `public/uploads`, where anyone could open them as web pages. They now live in `uploads`. Any files in the old folder are moved across the first time the new version starts, and a message is logged for anything that can't be moved.
+
+After updating the code, run `npm install` again and restart the app.
+
+## security
+There are no accounts or passwords: anyone who can reach the app can read the text and download or delete files. Only run it on a network you trust, and don't expose it to the internet.
+
 ## how it works
 ### text sharing
 1. The server maintains the current state of the text.
@@ -47,9 +55,9 @@ To find your local IP address:
 
 ### file sharing
 1. Files are uploaded through the "filey wiley" section.
-2. Uploaded files are stored on the server.
+2. Uploaded files are stored on the server in the `uploads` folder, up to 100 MB each. To change the limit, edit `MAX_UPLOAD_MB` at the top of `index.js`.
 3. When a file is uploaded, all connected clients are notified.
-4. All users can see and download the uploaded files.
+4. All users can see, download and delete the uploaded files. Files are always sent as downloads, so an uploaded web page won't open in the browser.
 5. Files are listed with their original name, size, and upload date.
 
 ## technologies used
